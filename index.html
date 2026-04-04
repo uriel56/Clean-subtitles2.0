@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title> מצנזר כתוביות </title>
+  <title>מצנזר כתוביות חרדי</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>
@@ -309,19 +309,22 @@
 
     /* ── EDITOR TEXTAREA ── */
     #editor {
-      min-height: 480px;
+      height: 520px;
+      max-height: 520px;
       font-family: 'JetBrains Mono', 'Consolas', monospace;
       direction: ltr;
       text-align: left;
       font-size: 12.5px;
       line-height: 1.65;
-      resize: vertical;
+      resize: none;
       background: #fdfdfe;
+      overflow-y: auto;
     }
 
     /* ── DIFF VIEW ── */
     #diffView {
-      min-height: 480px;
+      height: 520px;
+      max-height: 520px;
       font-family: 'JetBrains Mono', 'Consolas', monospace;
       direction: ltr;
       text-align: left;
@@ -518,7 +521,7 @@
 <div class="app-header">
   <div class="app-header-icon">📺</div>
   <div>
-    <h1>מצנזר כתוביות </h1>
+    <h1>מצנזר כתוביות לציבור החרדי</h1>
     <div class="sub">כלי סטטי | GitHub Pages | תמיכה מלאה בעברית ו-Windows-1255</div>
   </div>
 </div>
@@ -625,15 +628,15 @@
       </div>
     </div>
 
-    <!-- RIGHT: quick report -->
+    <!-- RIGHT: quick report (all changes, scrollable) -->
     <div>
       <div class="card">
         <div class="card-head">
-          <span>📋 שינויים אחרונים</span>
-          <button class="btn btn-ghost btn-sm ml-auto" onclick="switchTab('report')">כל הדוח ←</button>
+          <span>📋 דוח שינויים</span>
+          <span id="qrCountPill" class="pill" style="font-size:11px;padding:3px 8px">0 שינויים</span>
         </div>
         <div class="card-body" style="padding:0">
-          <div id="quickReport" style="max-height:620px;overflow-y:auto;padding:0 14px">
+          <div id="quickReport" style="height:780px;overflow-y:auto;padding:0 14px">
             <div class="empty-state">
               <p>לאחר עיבוד, השינויים יופיעו כאן</p>
             </div>
@@ -913,7 +916,7 @@ const BUILTIN_RULES = [
 // ════════════════════════════════════════
 // CONSTANTS & STATE
 // ════════════════════════════════════════
-const DICT_KEY = "subtitle-censor-dict-v4";
+const DICT_KEY = "subtitle-censor-custom-v5"; // only stores USER-added rules
 
 let originalFileName = "";
 let originalContent   = "";
@@ -941,6 +944,7 @@ const statRules     = document.getElementById("statRules");
 const tcDict        = document.getElementById("tcDict");
 const tcReport      = document.getElementById("tcReport");
 const quickReport   = document.getElementById("quickReport");
+const qrCountPill   = document.getElementById("qrCountPill");
 const dictBody      = document.getElementById("dictBody");
 const dictSearch    = document.getElementById("dictSearch");
 const dictCatFilter = document.getElementById("dictCatFilter");
@@ -965,30 +969,47 @@ const grabSelBtn    = document.getElementById("grabSelBtn");
 // ════════════════════════════════════════
 // DICTIONARY LAYER
 // ════════════════════════════════════════
-function loadDict() {
+// BUILTIN_RULES always come fresh from the code (updated by developer on GitHub).
+// Only user-added/modified rules go into localStorage.
+
+function loadCustomRules() {
   try {
     const raw = localStorage.getItem(DICT_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  // First run — seed from BUILTIN_RULES
-  const seed = BUILTIN_RULES.map(r => ({ ...r }));
-  _saveDict(seed);
-  return seed;
+    return raw ? JSON.parse(raw) : [];
+  } catch { return []; }
 }
 
-function _saveDict(rules) {
+function _saveCustomRules(rules) {
   localStorage.setItem(DICT_KEY, JSON.stringify(rules));
 }
 
+/**
+ * Returns the FULL merged dict:
+ * BUILTIN_RULES (always from code) + custom user rules.
+ * Custom rules with the same pattern override builtin ones.
+ * Each entry carries { ..., _custom: true/false, _origIndex: number }
+ * where _origIndex is its position within its source array.
+ */
+function loadDict() {
+  const custom = loadCustomRules();
+  const customPatterns = new Set(custom.map(r => r.pattern));
+  // Builtin rules that haven't been overridden by a custom rule
+  const builtinActive = BUILTIN_RULES
+    .filter(r => !customPatterns.has(r.pattern))
+    .map((r, i) => ({ ...r, _custom: false, _origIndex: i }));
+  const customMarked = custom.map((r, i) => ({ ...r, _custom: true, _origIndex: i }));
+  return [...builtinActive, ...customMarked];
+}
+
 function saveDict(rules) {
-  _saveDict(rules);
+  _saveCustomRules(rules);
   updateStats();
 }
 
 function resetDict() {
-  if (!confirm("לאפס את כל המילון לברירת המחדל? שינויים שעשית יימחקו.")) return;
-  const seed = BUILTIN_RULES.map(r => ({ ...r }));
-  saveDict(seed);
+  if (!confirm("לאפס? כל הכללים המותאמים שלך יימחקו והמילון יחזור לברירת המחדל.")) return;
+  localStorage.removeItem(DICT_KEY);
+  updateStats();
   renderDict();
   if (originalContent) processContent(originalContent);
   setStatus("המילון אופס לברירת המחדל.");
@@ -998,27 +1019,48 @@ function addRule(pattern, replacement, category, reason) {
   const p = (pattern || "").trim();
   const r = (replacement || "").trim();
   if (!p || !r) { alert("יש למלא שדות מקור והחלפה."); return false; }
-  const rules = loadDict();
-  const idx = rules.findIndex(x => x.pattern === p);
+  const customs = loadCustomRules();
+  const idx = customs.findIndex(x => x.pattern === p);
   const payload = { pattern: p, replacement: r, category: category || "מותאם", reason: reason || "" };
-  if (idx >= 0) rules[idx] = payload; else rules.push(payload);
-  saveDict(rules);
+  if (idx >= 0) customs[idx] = payload; else customs.push(payload);
+  saveDict(customs);
   return true;
 }
 
-window.updateRuleField = function(realIdx, field, value) {
-  const rules = loadDict();
-  if (!rules[realIdx]) return;
-  rules[realIdx][field] = value;
-  _saveDict(rules);
+window.updateRuleField = function(encodedPattern, isCustom, field, value) {
+  const pattern = decodeURIComponent(encodedPattern);
+  const customs = loadCustomRules();
+  const idx = customs.findIndex(x => x.pattern === pattern);
+  if (idx >= 0) {
+    customs[idx][field] = value;
+  } else {
+    // Editing a builtin rule → save as custom override
+    const builtin = BUILTIN_RULES.find(r => r.pattern === pattern);
+    if (builtin) {
+      const override = { ...builtin, [field]: value };
+      customs.push(override);
+    }
+  }
+  _saveCustomRules(customs);
   updateStats();
 };
 
-window.deleteRule = function(realIdx) {
-  if (!confirm("למחוק כלל זה מהמילון?")) return;
-  const rules = loadDict();
-  rules.splice(realIdx, 1);
-  saveDict(rules);
+window.deleteRule = function(encodedPattern) {
+  const pattern = decodeURIComponent(encodedPattern);
+  if (!confirm(`למחוק את הכלל "${pattern}"?`)) return;
+  const customs = loadCustomRules();
+  const newCustoms = customs.filter(x => x.pattern !== pattern);
+  // If it's a builtin rule that was being overridden, removing the override restores the builtin.
+  // If it's a pure custom rule, it's gone.
+  // For builtin rules with no override, we add to a "disabled" set.
+  const isBuiltin = BUILTIN_RULES.some(r => r.pattern === pattern);
+  if (isBuiltin) {
+    let disabled = [];
+    try { disabled = JSON.parse(localStorage.getItem("subtitle-censor-disabled") || "[]"); } catch {}
+    if (!disabled.includes(pattern)) disabled.push(pattern);
+    localStorage.setItem("subtitle-censor-disabled", JSON.stringify(disabled));
+  }
+  saveDict(newCustoms);
   renderDict();
   if (originalContent) processContent(originalContent);
 };
@@ -1047,20 +1089,30 @@ function renderDict() {
   }
 
   const catOptions = CATS.map(c => `<option>${h(c)}</option>`).join("");
-  dictBody.innerHTML = filtered.map(({ r, i }) => `
+  dictBody.innerHTML = filtered.map(({ r, i }) => {
+    const ep = encodeURIComponent(r.pattern);
+    const isC = r._custom ? 1 : 0;
+    const customBadge = r._custom
+      ? `<span style="font-size:10px;background:#dcfce7;color:#15803d;border-radius:4px;padding:1px 5px;font-weight:700">שלי</span>`
+      : `<span style="font-size:10px;background:#e0e7ff;color:#3730a3;border-radius:4px;padding:1px 5px;font-weight:700">ברירת מחדל</span>`;
+    return `
     <tr>
-      <td><input class="dict-inp" value="${ha(r.pattern)}"     onchange="updateRuleField(${i},'pattern',this.value)"     /></td>
-      <td><input class="dict-inp" value="${ha(r.replacement)}" onchange="updateRuleField(${i},'replacement',this.value)" /></td>
+      <td style="white-space:nowrap">
+        ${customBadge}
+        <input class="dict-inp" style="margin-top:3px" value="${ha(r.pattern)}" onchange="updateRuleField('${ep}',${isC},'pattern',this.value)" />
+      </td>
+      <td><input class="dict-inp" value="${ha(r.replacement)}" onchange="updateRuleField('${ep}',${isC},'replacement',this.value)" /></td>
       <td>
-        <select class="dict-inp" onchange="updateRuleField(${i},'category',this.value)">
+        <select class="dict-inp" onchange="updateRuleField('${ep}',${isC},'category',this.value)">
           ${CATS.map(c => `<option${r.category===c?" selected":""}>${h(c)}</option>`).join("")}
         </select>
       </td>
-      <td><input class="dict-inp" value="${ha(r.reason||'')}" onchange="updateRuleField(${i},'reason',this.value)" placeholder="—" /></td>
+      <td><input class="dict-inp" value="${ha(r.reason||'')}" onchange="updateRuleField('${ep}',${isC},'reason',this.value)" placeholder="—" /></td>
       <td style="text-align:center">
-        <button class="btn btn-danger btn-xs" onclick="deleteRule(${i})">🗑</button>
+        <button class="btn btn-danger btn-xs" onclick="deleteRule('${ep}')">🗑</button>
       </td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
 }
 
 // ════════════════════════════════════════
@@ -1105,20 +1157,19 @@ function renderReport() {
 }
 
 function renderQuickReport() {
-  const N = 15;
+  if (qrCountPill) qrCountPill.textContent = `${currentLogs.length} שינויים`;
   if (!currentLogs.length) {
     quickReport.innerHTML = `<div class="empty-state"><p>אין שינויים — לאחר עיבוד הרשימה תופיע כאן</p></div>`;
     return;
   }
-  const show = currentLogs.slice(0, N);
-  quickReport.innerHTML = show.map(l => `
-    <div class="qr-row">
+  quickReport.innerHTML = currentLogs.map(l => `
+    <div class="qr-row" onclick="jumpToBlock('${js(l.start)}')" title="לחץ לקפוץ לבלוק ${h(String(l.blockIndex))}" style="cursor:pointer">
+      <span class="badge b-${h(l.category)}" style="flex-shrink:0">${h(l.category)}</span>
       <span class="qr-orig">${h(l.original)}</span>
       <span class="qr-arrow">→</span>
       <span class="qr-repl">${h(l.replacement)}</span>
-      <span class="qr-time">${h(l.start)}</span>
-    </div>`).join("") +
-    (currentLogs.length > N ? `<div style="padding:8px 0;text-align:center;font-size:12px;color:var(--muted)">+ ${currentLogs.length - N} שינויים נוספים בלשונית "דוח"</div>` : "");
+      <span class="qr-time ml-auto">${h(l.start)}</span>
+    </div>`).join("");
 }
 
 // ════════════════════════════════════════
@@ -1159,7 +1210,7 @@ function buildHighlightedHtml(line, rules) {
 
 function renderDiffView() {
   if (!originalContent) return;
-  const rules = loadDict().sort((a, b) => (b.pattern||"").length - (a.pattern||"").length);
+  const rules = getActiveRules();
   const blocks = parseSrt(originalContent);
   const changedSet = new Set(currentLogs.map(l => l.blockIndex));
 
@@ -1274,13 +1325,22 @@ async function readFileAutoEncoding(file) {
   });
 }
 
+function getActiveRules() {
+  let disabled = [];
+  try { disabled = JSON.parse(localStorage.getItem("subtitle-censor-disabled") || "[]"); } catch {}
+  const disabledSet = new Set(disabled);
+  return loadDict()
+    .filter(r => !disabledSet.has(r.pattern))
+    .sort((a, b) => (b.pattern || "").length - (a.pattern || "").length);
+}
+
 // ════════════════════════════════════════
 // MAIN PROCESS FLOW
 // ════════════════════════════════════════
 function processContent(content) {
   const parsed = parseSrt(content);
   currentBlocks = parsed;
-  const rules   = loadDict().sort((a, b) => (b.pattern || "").length - (a.pattern || "").length);
+  const rules   = getActiveRules();
   const { updatedBlocks, logs } = applyRulesToBlocks(parsed, rules);
   currentLogs = logs;
   const output = stringifySrt(updatedBlocks);
@@ -1306,6 +1366,7 @@ function updateStats() {
   statRules.textContent   = String(n);
   tcDict.textContent      = String(n);
   tcReport.textContent    = String(currentLogs.length);
+  if (qrCountPill) qrCountPill.textContent = `${currentLogs.length} שינויים`;
 }
 
 function setStatus(msg) { statusBar.textContent = msg; }
@@ -1321,13 +1382,24 @@ function js(s) { return String(s ?? "").replace(/\\/g,"\\\\").replace(/'/g,"\\'"
 // WINDOW-LEVEL CALLBACKS (from HTML)
 // ════════════════════════════════════════
 window.jumpToBlock = function(time) {
+  // Make sure we're in editor tab and edit mode (not diff mode)
+  if (diffMode) {
+    diffMode = false;
+    editor.style.display   = "block";
+    diffView.style.display = "none";
+    toggleViewBtn.textContent = "👁 הצג שינויים מסומנים";
+    resetEditorBtn.disabled   = !lastCensoredContent;
+  }
   switchTab("editor");
   const text  = editor.value;
   const index = text.indexOf(time);
   if (index >= 0) {
     editor.focus();
     editor.setSelectionRange(index, Math.min(index + 80, text.length));
-    editor.scrollTop = (index / text.length) * editor.scrollHeight;
+    // Scroll the textarea to show the selection
+    const linesBefore = text.slice(0, index).split("\n").length;
+    const lineHeight  = parseFloat(getComputedStyle(editor).lineHeight) || 18;
+    editor.scrollTop  = Math.max(0, (linesBefore - 3) * lineHeight);
     setStatus(`קפיצה לבלוק — ${time}`);
   }
 };
